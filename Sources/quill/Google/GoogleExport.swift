@@ -74,11 +74,18 @@ actor GoogleExportCoordinator {
         )
         let documentTitle = Self.documentTitle(context: context, event: event)
         let marker = "Quill session: \(context.sessionID)"
-        let content = Self.documentContent(
-            context: context,
-            event: event,
-            includeEventDescription: settings.includeEventDescription,
-            marker: marker
+        let template = GoogleDocumentTemplate.make(
+            input: GoogleDocumentInput(
+                title: documentTitle,
+                startedAt: context.startedAt,
+                location: event?.location,
+                meetingContext:
+                    settings.includeEventDescription ? event?.description : nil,
+                summary: context.summary,
+                transcriptSegments: context.transcriptSegments,
+                fallbackTranscript: context.transcript,
+                marker: marker
+            )
         )
 
         let documentID: String
@@ -105,7 +112,10 @@ actor GoogleExportCoordinator {
         }
 
         if try await documentContainsMarker(documentID: documentID, marker: marker) == false {
-            try await insertDocumentText(documentID: documentID, text: content)
+            try await insertDocumentTemplate(
+                documentID: documentID,
+                template: template
+            )
         }
 
         let receipt = GoogleDocReceipt.exported(
@@ -210,22 +220,25 @@ actor GoogleExportCoordinator {
         return data.range(of: Data(marker.utf8)) != nil
     }
 
-    private func insertDocumentText(documentID: String, text: String) async throws {
+    private func insertDocumentTemplate(
+        documentID: String,
+        template: GoogleDocumentTemplate
+    ) async throws {
         guard let url = URL(
             string: "https://docs.googleapis.com/v1/documents/\(documentID):batchUpdate"
         ) else {
             throw GoogleExportError.invalidDocumentURL
         }
-        let body: [String: Any] = [
-            "requests": [
-                [
-                    "insertText": [
-                        "location": ["index": 1],
-                        "text": text,
-                    ],
+        var requests: [[String: Any]] = [
+            [
+                "insertText": [
+                    "location": ["index": 1],
+                    "text": template.text,
                 ],
             ],
         ]
+        requests += template.styleRequests
+        let body: [String: Any] = ["requests": requests]
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -243,35 +256,6 @@ actor GoogleExportCoordinator {
         return String(title.prefix(200))
     }
 
-    private static func documentContent(
-        context: SessionExportContext,
-        event: GoogleCalendarEvent?,
-        includeEventDescription: Bool,
-        marker: String
-    ) -> String {
-        let date = DateFormatter.localizedString(
-            from: context.startedAt,
-            dateStyle: .long,
-            timeStyle: .short
-        )
-        var lines = [
-            documentTitle(context: context, event: event),
-            "",
-            "Date: \(date)",
-        ]
-        if let location = event?.location, !location.isEmpty {
-            lines.append("Location: \(location)")
-        }
-        if includeEventDescription,
-            let description = event?.description?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-            !description.isEmpty
-        {
-            lines += ["", "Meeting context", "", description]
-        }
-        lines += ["", "Transcript", "", context.transcript, "", "—", marker, ""]
-        return lines.joined(separator: "\n")
-    }
 }
 
 struct GoogleCalendarEvent: Decodable, Equatable, Sendable {
@@ -345,6 +329,8 @@ private struct SessionExportContext {
     let startedAt: Date
     let endedAt: Date
     let transcript: String
+    let transcriptSegments: [GoogleTranscriptSegment]
+    let summary: String?
 
     static func read(from session: URL) throws -> SessionExportContext {
         let metaURL = session.appendingPathComponent("meta.json")
@@ -360,11 +346,27 @@ private struct SessionExportContext {
         guard let transcript = try? String(contentsOf: transcriptURL, encoding: .utf8) else {
             throw GoogleExportError.missingTranscript(transcriptURL)
         }
+        let transcriptJSON = session.appendingPathComponent("transcript.json")
+        let segments: [GoogleTranscriptSegment]
+        if let data = try? Data(contentsOf: transcriptJSON),
+            let decoded = try? JSONDecoder().decode(
+                ExportTranscript.self,
+                from: data
+            )
+        {
+            segments = decoded.segments
+        } else {
+            segments = []
+        }
+        let summaryURL = session.appendingPathComponent("summary.md")
+        let summary = try? String(contentsOf: summaryURL, encoding: .utf8)
         return SessionExportContext(
             sessionID: session.lastPathComponent,
             startedAt: started,
             endedAt: ended,
-            transcript: transcript
+            transcript: transcript,
+            transcriptSegments: segments,
+            summary: summary
         )
     }
 
@@ -375,6 +377,10 @@ private struct SessionExportContext {
         if let date = fractional.date(from: string) { return date }
         return ISO8601DateFormatter().date(from: string)
     }
+}
+
+private struct ExportTranscript: Decodable {
+    let segments: [GoogleTranscriptSegment]
 }
 
 private struct GoogleDocReceipt: Codable {

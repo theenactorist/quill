@@ -43,6 +43,7 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
+| `summary.md` | optional locally generated meeting summary |
 | `transcribe.log` | transcription progress/errors for this session |
 | `google-doc.json` | successful Google export receipt + document URL (when enabled) |
 | `retention.json` | raw-audio deletion receipt (after the retention period) |
@@ -145,8 +146,11 @@ This integration is optional and post-meeting: recording and transcription
 remain local. After `transcript.md` is complete, Quill reads events around the
 recording time, chooses the non-cancelled event with the greatest time overlap,
 and creates a Google Doc containing the event title, date, optional description,
-and transcript. A successful export writes `google-doc.json`; interrupted
-exports reuse the created document instead of immediately creating another.
+optional `summary.md`, and transcript. The document uses native Docs styles for
+the title, section headings, metadata, timestamps, and speaker labels rather
+than displaying Markdown syntax. A successful export writes `google-doc.json`;
+interrupted exports reuse the created document instead of immediately creating
+another.
 Only sessions started while `google.enabled` is true are auto-exported; enabling
 it later never backfills historical transcripts. Use `quill google export
 <dir>` when you deliberately want to export an older session.
@@ -172,6 +176,8 @@ supporting shared calendars would require the broader
 Privacy boundary: mic/system audio and on-device ASR stay local. Enabling this
 feature sends transcript text plus the matched event title/description to
 Google, subject to the Google account and Workspace retention policies.
+Google Docs does not generate the summary: Quill includes `summary.md` when a
+configured summarization stage has produced it.
 
 ## Stack
 

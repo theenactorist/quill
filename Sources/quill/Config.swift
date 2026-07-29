@@ -6,6 +6,17 @@ import Foundation
 ///       "recordings_dir": "~/Recordings",
 ///       "transcription": { "enabled": true, "engine": "parakeet" },
 ///       "mic_voice_processing": true,
+///       "retention": {
+///         "audio_days": 7,
+///         "require_transcript": true,
+///         "require_google_export": false
+///       },
+///       "google": {
+///         "enabled": false,
+///         "oauth_client_file": "~/.config/quill/google-oauth.json",
+///         "calendar_id": "primary",
+///         "include_event_description": true
+///       },
 ///       "on_stop": "my-hook"
 ///     }
 ///
@@ -55,6 +66,41 @@ enum Config {
     /// recording meetings through the speakers.
     static func micVoiceProcessing() -> Bool {
         load()?["mic_voice_processing"] as? Bool ?? false
+    }
+
+    /// Raw meeting audio is retained for seven days by default. Cleanup never
+    /// removes transcripts or metadata, and waits for a completed transcript
+    /// unless explicitly configured otherwise.
+    static func audioRetentionPolicy() -> AudioRetentionPolicy {
+        let config = load()?["retention"] as? [String: Any]
+        let days = config?["audio_days"] as? Int ?? 7
+        return AudioRetentionPolicy(
+            audioDays: max(0, days),
+            requireTranscript: config?["require_transcript"] as? Bool ?? true,
+            requireGoogleExport:
+                config?["require_google_export"] as? Bool
+                ?? googleIntegrationSettings().enabled
+        )
+    }
+
+    /// Google integration is opt-in. The OAuth client file is the "Desktop
+    /// app" JSON downloaded from Google Cloud; user tokens never live in this
+    /// config and are stored in the macOS Keychain instead.
+    static func googleIntegrationSettings() -> GoogleIntegrationSettings {
+        let config = load()?["google"] as? [String: Any]
+        let defaultClientFile = "~/.config/quill/google-oauth.json"
+        let configuredClientFile =
+            config?["oauth_client_file"] as? String ?? defaultClientFile
+        let calendarID = config?["calendar_id"] as? String ?? "primary"
+        return GoogleIntegrationSettings(
+            enabled: config?["enabled"] as? Bool ?? false,
+            oauthClientFile: URL(
+                fileURLWithPath: (configuredClientFile as NSString).expandingTildeInPath
+            ),
+            calendarID: calendarID.isEmpty ? "primary" : calendarID,
+            includeEventDescription:
+                config?["include_event_description"] as? Bool ?? true
+        )
     }
 
     /// Parse the config file. A malformed config is reported on stderr rather

@@ -3,11 +3,17 @@ import ArgumentParser
 import Foundation
 
 @main
-struct Quill: ParsableCommand {
+struct Quill: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, Install.self],
+        subcommands: [
+            Run.self,
+            Doctor.self,
+            RetentionCommand.self,
+            GoogleCommand.self,
+            Install.self,
+        ],
         defaultSubcommand: Run.self
     )
 }
@@ -74,6 +80,141 @@ struct Doctor: ParsableCommand {
     }
 }
 
+struct RetentionCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "retention",
+        abstract: "Inspect or apply the raw-audio retention policy."
+    )
+
+    @Option(name: .long, help: "Recordings root directory (overrides the config file).")
+    var out: String?
+
+    @Option(name: .long, help: "Override retention days for this run; 0 disables cleanup.")
+    var days: Int?
+
+    @Flag(name: .long, help: "Report eligible audio without deleting it.")
+    var dryRun = false
+
+    func run() throws {
+        if let days, days < 0 {
+            throw ValidationError("--days must be 0 or greater")
+        }
+        var policy = Config.audioRetentionPolicy()
+        if let days {
+            policy.audioDays = days
+        }
+        guard policy.isEnabled else {
+            print("audio retention disabled")
+            return
+        }
+
+        let root = Config.resolveRoot(cliOverride: out)
+        let report = AudioRetention.cleanup(
+            root: root,
+            policy: policy,
+            dryRun: dryRun
+        )
+        report.printSummary(dryRun: dryRun)
+        if !report.failures.isEmpty {
+            throw ExitCode(1)
+        }
+    }
+}
+
+struct GoogleCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "google",
+        abstract: "Authorize, inspect, or run the Google Calendar → Docs export.",
+        subcommands: [
+            GoogleAuthCommand.self,
+            GoogleStatusCommand.self,
+            GoogleExportCommand.self,
+            GoogleLogoutCommand.self,
+        ]
+    )
+}
+
+struct GoogleAuthCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "auth",
+        abstract: "Authorize Quill in the system browser and store the token in Keychain."
+    )
+
+    mutating func run() async throws {
+        let settings = Config.googleIntegrationSettings()
+        _ = try GoogleOAuthClient.read(from: settings.oauthClientFile)
+        print("Opening Google authorization in your browser.")
+        print("Requested access: Quill-created Drive files and owned calendar events (read-only).")
+        let google = GoogleExportCoordinator(settings: settings)
+        try await google.authorizeInteractively()
+        print("Google authorization saved in macOS Keychain.")
+        if !settings.enabled {
+            print("Google export is still disabled; set google.enabled to true in \(Config.path.path).")
+        }
+    }
+}
+
+struct GoogleStatusCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "status",
+        abstract: "Show Google configuration and authorization status."
+    )
+
+    mutating func run() async throws {
+        let settings = Config.googleIntegrationSettings()
+        print("export: \(settings.enabled ? "enabled" : "disabled")")
+        print("OAuth client: \(settings.oauthClientFile.path)")
+        print("calendar: \(settings.calendarID)")
+        guard FileManager.default.fileExists(atPath: settings.oauthClientFile.path) else {
+            print("authorization: not configured")
+            return
+        }
+        let google = GoogleExportCoordinator(settings: settings)
+        let authorized = try await google.isAuthorized()
+        print("authorization: \(authorized ? "ready (macOS Keychain)" : "not authorized")")
+    }
+}
+
+struct GoogleExportCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "export",
+        abstract: "Export one completed local session to a Google Doc."
+    )
+
+    @Argument(help: "Session directory containing meta.json and transcript.md.")
+    var session: String
+
+    mutating func run() async throws {
+        let expanded = (session as NSString).expandingTildeInPath
+        let sessionURL = URL(fileURLWithPath: expanded, isDirectory: true)
+        let google = GoogleExportCoordinator(
+            settings: Config.googleIntegrationSettings()
+        )
+        let result = try await google.export(session: sessionURL)
+        print("Google Doc: \(result.documentURL.absoluteString)")
+        if let event = result.eventSummary {
+            print("Calendar match: \(event)")
+        } else {
+            print("Calendar match: none; used the local session name")
+        }
+    }
+}
+
+struct GoogleLogoutCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "logout",
+        abstract: "Remove Quill's Google OAuth token from macOS Keychain."
+    )
+
+    mutating func run() async throws {
+        let google = GoogleExportCoordinator(
+            settings: Config.googleIntegrationSettings()
+        )
+        try await google.logout()
+        print("Google authorization removed from macOS Keychain.")
+    }
+}
+
 /// Owns the menu bar, the current recording session, and the elapsed-time
 /// ticker. All state transitions happen on the main actor.
 @MainActor
@@ -81,8 +222,10 @@ final class AppController {
     private let root: URL
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
+    private let retention = AudioRetentionCoordinator()
     private var session: RecordingSession?
     private var ticker: Timer?
+    private var retentionTimer: Timer?
 
     init(root: URL) {
         self.root = root
@@ -98,11 +241,22 @@ final class AppController {
                 }
             }
             await transcription.resumePending(root: root)
+            await transcription.resumeGoogleExports(root: root)
+        }
+
+        runRetentionCleanup()
+        retentionTimer = Timer.scheduledTimer(
+            withTimeInterval: AudioRetention.periodicInterval,
+            repeats: true
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runRetentionCleanup() }
         }
     }
 
     /// Stop any live session cleanly (finalizing files) and exit.
     func shutdown() {
+        retentionTimer?.invalidate()
+        retentionTimer = nil
         stopSession()
         NSApp.terminate(nil)
     }
@@ -173,6 +327,15 @@ final class AppController {
     private func openFolder() {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         NSWorkspace.shared.open(root)
+    }
+
+    private func runRetentionCleanup() {
+        let policy = Config.audioRetentionPolicy()
+        guard policy.isEnabled else { return }
+        Task { [retention, root] in
+            let report = await retention.cleanup(root: root, policy: policy)
+            report.logIfNeeded()
+        }
     }
 
     private static func format(_ interval: TimeInterval) -> String {

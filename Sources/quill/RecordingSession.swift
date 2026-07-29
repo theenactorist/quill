@@ -10,6 +10,7 @@ final class RecordingSession {
 
     private let mic = MicRecorder()
     private let system = SystemAudioRecorder()
+    private let googleExportRequested = Config.googleIntegrationSettings().enabled
 
     private static let folderFormat: DateFormatter = {
         let f = DateFormatter()
@@ -62,6 +63,7 @@ final class RecordingSession {
             "started": iso.string(from: startedAt),
             "ended": iso.string(from: ended),
             "duration_seconds": Int(ended.timeIntervalSince(startedAt)),
+            "google_export_requested": googleExportRequested,
             "files": ["mic": "mic.caf", "system": "system.caf"],
             "start_offset_ms": [
                 "mic": Int(micStart.timeIntervalSince(earliest) * 1000),

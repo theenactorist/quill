@@ -3,7 +3,9 @@
 A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
 click records your mic and all system audio as two separate tracks; when you
 stop, quill transcribes both on-device and writes a speaker-tagged transcript.
-Nothing ever leaves the machine.
+By default, nothing leaves the machine. The optional Google export sends the
+finished transcript and matched Calendar context to a Google Doc; raw audio is
+never uploaded.
 
 Named for the feather. Sibling of [parrot](https://github.com/digimata/parrot), same skeleton: single
 Swift binary, menu-bar tray, no app bundle.
@@ -42,6 +44,8 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
 | `transcribe.log` | transcription progress/errors for this session |
+| `google-doc.json` | successful Google export receipt + document URL (when enabled) |
+| `retention.json` | raw-audio deletion receipt (after the retention period) |
 
 Two tracks on purpose: speech models do better on clean single-source audio,
 and mic-vs-system is free two-party diarization — `me` vs `them` with no
@@ -76,6 +80,17 @@ Optional, at `~/.config/quill/config.json`:
 {
   "recordings_dir": "~/Recordings",
   "transcription": { "enabled": true, "engine": "parakeet" },
+  "retention": {
+    "audio_days": 7,
+    "require_transcript": true,
+    "require_google_export": true
+  },
+  "google": {
+    "enabled": true,
+    "oauth_client_file": "~/.config/quill/google-oauth.json",
+    "calendar_id": "primary",
+    "include_event_description": true
+  },
   "on_stop": "my-hook"
 }
 ```
@@ -89,6 +104,20 @@ Optional, at `~/.config/quill/config.json`:
   the voice unit is live, macOS ducks other playback slightly (`.min` ducking
   is configured, but it can't be zeroed). On headphones there's no echo to
   cancel, so raw capture is the better default.
+- `retention.audio_days` — permanently delete `mic.caf` and `system.caf`
+  after this many days (default 7). Set `0` to retain audio indefinitely.
+- `retention.require_transcript` — wait for `transcript.json` before deleting
+  audio (default true).
+- `retention.require_google_export` — also wait for a successful
+  `google-doc.json` export receipt. It defaults to the value of
+  `google.enabled`, so an enabled Google workflow does not delete the source
+  audio before the Doc exists.
+- `google.enabled` — opt into Calendar lookup and Docs export (default false).
+- `google.oauth_client_file` — a Google Cloud **Desktop app** OAuth credential
+  JSON. OAuth user tokens are stored separately in macOS Keychain.
+- `google.calendar_id` — Calendar to query (default `primary`).
+- `google.include_event_description` — include the matched event description
+  in the document (default true).
 - `on_stop` — shell command spawned with the session directory as its
   argument, **after the transcript is written** (or right after recording if
   transcription is disabled). Wire it to whatever comes next: summarization,
@@ -100,9 +129,49 @@ Optional, at `~/.config/quill/config.json`:
 quill                        # run the menu-bar daemon (^C to quit)
 quill run --out <dir>        # custom recordings root (default ~/Recordings)
 quill doctor                 # check permissions, recordings folder, models
+quill retention --dry-run    # show audio currently eligible for deletion
+quill retention              # apply the configured retention policy now
+quill google status          # inspect config + Keychain authorization
+quill google auth            # authorize using the system browser
+quill google export <dir>    # manually export one completed session
+quill google logout          # remove the OAuth token from Keychain
 quill install --launch-at-login
 quill install --uninstall
 ```
+
+## Google Calendar → Docs
+
+This integration is optional and post-meeting: recording and transcription
+remain local. After `transcript.md` is complete, Quill reads events around the
+recording time, chooses the non-cancelled event with the greatest time overlap,
+and creates a Google Doc containing the event title, date, optional description,
+and transcript. A successful export writes `google-doc.json`; interrupted
+exports reuse the created document instead of immediately creating another.
+Only sessions started while `google.enabled` is true are auto-exported; enabling
+it later never backfills historical transcripts. Use `quill google export
+<dir>` when you deliberately want to export an older session.
+
+Setup:
+
+1. In a Google Cloud project, enable the
+   [Google Docs API](https://developers.google.com/workspace/docs/api/how-tos/overview)
+   and [Google Calendar API](https://developers.google.com/workspace/calendar/api/guides/overview).
+2. Configure the OAuth consent screen and create a **Desktop app** OAuth client.
+   Download its JSON to `~/.config/quill/google-oauth.json`.
+3. Add the `google` config above, then run `quill google auth`.
+4. Run `quill google status` and export a short test session before relying on
+   it for a meeting.
+
+Quill requests only `drive.file` (files it creates) and
+`calendar.events.owned.readonly` (read-only events owned by you). It uses the
+system browser, a one-shot loopback callback, PKCE, and macOS Keychain. The
+default Calendar scope intentionally excludes events merely shared with you;
+supporting shared calendars would require the broader
+`calendar.events.readonly` scope.
+
+Privacy boundary: mic/system audio and on-device ASR stay local. Enabling this
+feature sends transcript text plus the matched event title/description to
+Google, subject to the Google account and Workspace retention policies.
 
 ## Stack
 

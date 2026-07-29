@@ -17,6 +17,9 @@ actor TranscriptionCoordinator {
     private var queue: [URL] = []
     private var draining = false
     private var engine: TranscriptionEngine?
+    private let google = GoogleExportCoordinator(
+        settings: Config.googleIntegrationSettings()
+    )
     private var lastFailure: String?
     private var statusHandler: (@Sendable (Status) -> Void)?
 
@@ -33,6 +36,45 @@ actor TranscriptionCoordinator {
         }
         queue.append(sessionDir)
         drainIfIdle()
+    }
+
+    /// Retry completed local transcripts that do not yet have a successful
+    /// Google Docs receipt. A missing authorization stops the pass after one
+    /// warning instead of producing one error per historical session.
+    func resumeGoogleExports(root: URL) async {
+        guard google.settings.enabled else { return }
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        let fm = FileManager.default
+        let pending = entries
+            .filter {
+                fm.fileExists(atPath: $0.appendingPathComponent("meta.json").path)
+                    && fm.fileExists(
+                        atPath: $0.appendingPathComponent("transcript.md").path
+                    )
+                    && sessionRequestedGoogleExport($0)
+                    && !GoogleExportCoordinator.hasSuccessfulReceipt(session: $0)
+            }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for dir in pending {
+            do {
+                if let result = try await google.exportIfEnabled(session: dir) {
+                    log(dir, "Google Doc exported: \(result.documentURL.absoluteString)")
+                }
+            } catch let error as GoogleIntegrationError {
+                if case .notAuthorized = error {
+                    FileHandle.standardError.write(Data(
+                        "Google export waiting for authorization; run `quill google auth`\n".utf8
+                    ))
+                    break
+                }
+                log(dir, "Google export failed: \(error)")
+            } catch {
+                log(dir, "Google export failed: \(error)")
+            }
+        }
     }
 
     /// Scan the recordings root for sessions that finished (meta.json exists)
@@ -77,6 +119,19 @@ actor TranscriptionCoordinator {
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 try await transcribe(dir)
+                do {
+                    if sessionRequestedGoogleExport(dir),
+                        let result = try await google.exportIfEnabled(session: dir)
+                    {
+                        log(dir, "Google Doc exported: \(result.documentURL.absoluteString)")
+                    }
+                } catch {
+                    log(dir, "Google export failed: \(error)")
+                    notifyUser(
+                        title: "quill — Google export failed",
+                        body: "\(dir.lastPathComponent) — local transcript is safe"
+                    )
+                }
                 notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
             } catch {
@@ -179,6 +234,15 @@ actor TranscriptionCoordinator {
         } else {
             try? Data(line.utf8).write(to: url)
         }
+    }
+
+    private func sessionRequestedGoogleExport(_ dir: URL) -> Bool {
+        let metaURL = dir.appendingPathComponent("meta.json")
+        guard
+            let data = try? Data(contentsOf: metaURL),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return json["google_export_requested"] as? Bool == true
     }
 
     private func publish(_ status: Status) {

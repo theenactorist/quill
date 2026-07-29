@@ -21,6 +21,8 @@ enum DoctorReport {
             checkSystemAudio(),
             checkRecordingsRoot(recordingsRoot),
             checkTranscription(),
+            checkGoogle(),
+            checkRetention(),
         ]
     }
 
@@ -94,6 +96,69 @@ enum DoctorReport {
             name: "transcription",
             status: .warn("parakeet models not downloaded (~600 MB)"),
             remediation: "downloads automatically on first transcription — record a short test session while online"
+        )
+    }
+
+    static func checkRetention() -> Check {
+        let policy = Config.audioRetentionPolicy()
+        guard policy.isEnabled else {
+            return Check(
+                name: "audio retention",
+                status: .warn("disabled — raw recordings are kept indefinitely"),
+                remediation: "set retention.audio_days to 7 in \(Config.path.path)"
+            )
+        }
+        var requirements: [String] = []
+        if policy.requireTranscript { requirements.append("transcript required") }
+        if policy.requireGoogleExport { requirements.append("Google export required") }
+        let suffix = requirements.isEmpty ? "" : "; \(requirements.joined(separator: ", "))"
+        return Check(
+            name: "audio retention (\(policy.audioDays) days\(suffix))",
+            status: .ok,
+            remediation: nil
+        )
+    }
+
+    static func checkGoogle() -> Check {
+        let settings = Config.googleIntegrationSettings()
+        guard settings.enabled else {
+            return Check(
+                name: "Google export",
+                status: .warn("disabled — transcripts stay on this Mac"),
+                remediation: nil
+            )
+        }
+        let client: GoogleOAuthClient
+        do {
+            client = try GoogleOAuthClient.read(from: settings.oauthClientFile)
+        } catch {
+            return Check(
+                name: "Google export",
+                status: .warn("\(error)"),
+                remediation: "download a Desktop OAuth client JSON from Google Cloud"
+            )
+        }
+        do {
+            guard let tokens = try GoogleTokenStore.load(clientID: client.clientID),
+                tokens.isAccessTokenValid() || tokens.hasUsableRefreshToken
+            else {
+                return Check(
+                    name: "Google export",
+                    status: .warn("configured but not authorized"),
+                    remediation: "run `quill google auth`"
+                )
+            }
+        } catch {
+            return Check(
+                name: "Google export",
+                status: .warn("\(error)"),
+                remediation: "open Keychain Access and check the Quill Google token"
+            )
+        }
+        return Check(
+            name: "Google export (Calendar → Docs)",
+            status: .ok,
+            remediation: nil
         )
     }
 

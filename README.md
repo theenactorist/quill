@@ -43,7 +43,8 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
-| `summary.md` | optional locally generated meeting summary |
+| `summary.json` | structured on-device summary with engine provenance |
+| `summary.md` | readable on-device summary |
 | `transcribe.log` | transcription progress/errors for this session |
 | `google-doc.json` | successful Google export receipt + document URL (when enabled) |
 | `retention.json` | raw-audio deletion receipt (after the retention period) |
@@ -73,6 +74,25 @@ on next launch (the filesystem is the queue: a session with `meta.json` but no
 The engine sits behind a small protocol; a Whisper engine (WhisperKit
 large-v3-turbo) is planned as the fallback / re-transcription option.
 
+## On-device meeting summaries
+
+On macOS 26+, Quill can summarize completed transcripts with Apple's
+Foundation Models framework. It uses the Mac's system language model: there is
+no API key, server request, usage charge, or cloud fallback. Apple Intelligence
+must be enabled and its model must be ready.
+
+Long meetings are handled hierarchically. Quill splits the timed transcript to
+fit the model's context window, summarizes each consecutive section, then
+recursively combines those notes. The final result includes an overview, key
+points, decisions, action items, and open questions. Evidence timestamps and
+deterministic grounding checks discard unsupported tasks, owners, deadlines,
+decisions, and questions rather than trusting generated structure blindly.
+
+Only sessions started while `summarization.enabled` is true are summarized
+automatically. A summary failure never loses or blocks the local transcript,
+and Google export proceeds without a summary. Use `quill summarize <dir>` for
+an intentional historical backfill.
+
 ## Config
 
 Optional, at `~/.config/quill/config.json`:
@@ -81,6 +101,7 @@ Optional, at `~/.config/quill/config.json`:
 {
   "recordings_dir": "~/Recordings",
   "transcription": { "enabled": true, "engine": "parakeet" },
+  "summarization": { "enabled": true, "engine": "apple" },
   "retention": {
     "audio_days": 7,
     "require_transcript": true,
@@ -99,6 +120,9 @@ Optional, at `~/.config/quill/config.json`:
 - `recordings_dir` — where sessions land. Resolution order: `--out` flag >
   config > `~/Recordings`.
 - `transcription.enabled` — set `false` to just record.
+- `summarization.enabled` — generate a meeting summary with Apple's on-device
+  model after transcription (default false).
+- `summarization.engine` — currently `apple`; Quill has no cloud fallback.
 - `mic_voice_processing` — Apple's echo cancellation on the mic (default off).
   Set `true` when recording meetings through the speakers, so playback doesn't
   bleed into the mic track and get transcribed twice as "me". The trade: while
@@ -130,6 +154,8 @@ Optional, at `~/.config/quill/config.json`:
 quill                        # run the menu-bar daemon (^C to quit)
 quill run --out <dir>        # custom recordings root (default ~/Recordings)
 quill doctor                 # check permissions, recordings folder, models
+quill summarize <dir>        # locally summarize one completed transcript
+quill summarize <dir> --force # replace that session's existing summary
 quill retention --dry-run    # show audio currently eligible for deletion
 quill retention              # apply the configured retention policy now
 quill google status          # inspect config + Keychain authorization
@@ -173,11 +199,11 @@ default Calendar scope intentionally excludes events merely shared with you;
 supporting shared calendars would require the broader
 `calendar.events.readonly` scope.
 
-Privacy boundary: mic/system audio and on-device ASR stay local. Enabling this
-feature sends transcript text plus the matched event title/description to
-Google, subject to the Google account and Workspace retention policies.
-Google Docs does not generate the summary: Quill includes `summary.md` when a
-configured summarization stage has produced it.
+Privacy boundary: mic/system audio, ASR, and Apple summarization stay local.
+Only after those stages complete does the optional export send transcript text,
+the local summary, and matched event title/description to Google, subject to the
+Google account and Workspace retention policies. Google does not generate the
+summary.
 
 ## Stack
 

@@ -61,9 +61,9 @@ struct GoogleDocumentTemplate {
             )
         }
         if let summary = cleaned(input.summary) {
-            builder.appendSection(
+            builder.appendMarkdownSection(
                 title: "Summary",
-                body: cleanFallback(summary)
+                markdown: summary
             )
         }
 
@@ -213,6 +213,46 @@ struct GoogleDocumentTemplate {
                 spaceBelow: 4
             )
             _ = append("\(body)\n\n")
+        }
+
+        mutating func appendMarkdownSection(
+            title: String,
+            markdown: String
+        ) {
+            let heading = append("\(title)\n")
+            addParagraphStyle(
+                range: heading,
+                namedStyle: "HEADING_1",
+                spaceBelow: 4
+            )
+
+            for rawLine in markdown.components(separatedBy: .newlines) {
+                let line = rawLine.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+                if line.lowercased().hasPrefix("engine:") {
+                    continue
+                }
+                if line.hasPrefix("#") {
+                    let subheading = line
+                        .drop { $0 == "#" }
+                        .trimmingCharacters(in: .whitespaces)
+                    if subheading.isEmpty || subheading == title {
+                        continue
+                    }
+                    let range = append("\(subheading)\n")
+                    addParagraphStyle(
+                        range: range,
+                        namedStyle: "HEADING_2",
+                        spaceBelow: 2
+                    )
+                } else if line.hasPrefix("- ") {
+                    _ = append("• \(line.dropFirst(2))\n")
+                } else {
+                    _ = append(line.isEmpty ? "\n" : "\(line)\n")
+                }
+            }
+            _ = append("\n")
         }
 
         mutating func addParagraphStyle(

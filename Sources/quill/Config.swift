@@ -5,6 +5,7 @@ import Foundation
 ///     {
 ///       "recordings_dir": "~/Recordings",
 ///       "transcription": { "enabled": true, "engine": "parakeet" },
+///       "summarization": { "enabled": true, "engine": "apple" },
 ///       "mic_voice_processing": true,
 ///       "retention": {
 ///         "audio_days": 7,
@@ -57,6 +58,22 @@ enum Config {
 
     private static func transcription() -> [String: Any]? {
         load()?["transcription"] as? [String: Any]
+    }
+
+    /// Whether a meeting summary is generated after transcription. Off by
+    /// default so existing installs do not begin model work unexpectedly.
+    static func summarizationEnabled() -> Bool {
+        summarization()?["enabled"] as? Bool ?? false
+    }
+
+    /// The only supported summarizer is Apple's on-device Foundation Models
+    /// framework. Unknown values are reported and safely fall back to Apple.
+    static func summarizationEngine() -> String {
+        summarization()?["engine"] as? String ?? "apple"
+    }
+
+    private static func summarization() -> [String: Any]? {
+        load()?["summarization"] as? [String: Any]
     }
 
     /// Apple voice processing (acoustic echo cancellation) on the mic, so

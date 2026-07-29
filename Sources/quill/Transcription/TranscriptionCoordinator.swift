@@ -11,6 +11,7 @@ actor TranscriptionCoordinator {
     enum Status: Sendable {
         case idle
         case transcribing(session: String, queued: Int)
+        case summarizing(session: String)
         case failed(session: String)
     }
 
@@ -20,6 +21,7 @@ actor TranscriptionCoordinator {
     private let google = GoogleExportCoordinator(
         settings: Config.googleIntegrationSettings()
     )
+    private let summarization = SummarizationCoordinator()
     private var lastFailure: String?
     private var statusHandler: (@Sendable (Status) -> Void)?
 
@@ -77,6 +79,43 @@ actor TranscriptionCoordinator {
         }
     }
 
+    /// Resume summaries for opted-in sessions that already have a transcript.
+    /// This covers quitting after ASR completed but before the local model
+    /// finished. Historical sessions are never backfilled implicitly.
+    func resumePendingSummaries(root: URL) async {
+        guard summarization.enabled else { return }
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        let fm = FileManager.default
+        let pending = entries
+            .filter {
+                fm.fileExists(
+                    atPath: $0.appendingPathComponent("transcript.json").path
+                )
+                    && !fm.fileExists(
+                        atPath: $0.appendingPathComponent("summary.json").path
+                    )
+                    && SummarizationCoordinator.sessionRequestedSummary($0)
+            }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+        for dir in pending {
+            publish(.summarizing(session: dir.lastPathComponent))
+            do {
+                if try await summarization.summarizeIfRequested(session: dir) != nil {
+                    log(dir, "on-device summary ready")
+                }
+            } catch {
+                log(dir, "on-device summary failed: \(error)")
+            }
+        }
+        if !pending.isEmpty {
+            publish(.idle)
+        }
+    }
+
     /// Scan the recordings root for sessions that finished (meta.json exists)
     /// but were never transcribed. Folder names sort chronologically, so
     /// oldest-first is a name sort.
@@ -119,6 +158,24 @@ actor TranscriptionCoordinator {
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 try await transcribe(dir)
+                if summarization.enabled,
+                    SummarizationCoordinator.sessionRequestedSummary(dir)
+                {
+                    publish(.summarizing(session: dir.lastPathComponent))
+                    do {
+                        if try await summarization.summarizeIfRequested(
+                            session: dir
+                        ) != nil {
+                            log(dir, "on-device summary ready")
+                        }
+                    } catch {
+                        log(dir, "on-device summary failed: \(error)")
+                        notifyUser(
+                            title: "quill — summary unavailable",
+                            body: "\(dir.lastPathComponent) — transcript is safe"
+                        )
+                    }
+                }
                 do {
                     if sessionRequestedGoogleExport(dir),
                         let result = try await google.exportIfEnabled(session: dir)

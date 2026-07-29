@@ -21,6 +21,7 @@ enum DoctorReport {
             checkSystemAudio(),
             checkRecordingsRoot(recordingsRoot),
             checkTranscription(),
+            checkSummarization(),
             checkGoogle(),
             checkRetention(),
         ]
@@ -114,6 +115,39 @@ enum DoctorReport {
         let suffix = requirements.isEmpty ? "" : "; \(requirements.joined(separator: ", "))"
         return Check(
             name: "audio retention (\(policy.audioDays) days\(suffix))",
+            status: .ok,
+            remediation: nil
+        )
+    }
+
+    static func checkSummarization() -> Check {
+        guard Config.summarizationEnabled() else {
+            return Check(
+                name: "on-device summary",
+                status: .warn("disabled in config"),
+                remediation:
+                    "set summarization.enabled to true in \(Config.path.path)"
+            )
+        }
+        let configured = Config.summarizationEngine()
+        if configured != "apple" {
+            return Check(
+                name: "on-device summary",
+                status: .warn("unknown engine \"\(configured)\""),
+                remediation: "set summarization.engine to \"apple\""
+            )
+        }
+        let availability = AppleFoundationSummarizer.availabilityDescription()
+        guard availability == "available" else {
+            return Check(
+                name: "on-device summary",
+                status: .warn(availability),
+                remediation:
+                    "enable Apple Intelligence and allow its model download to finish"
+            )
+        }
+        return Check(
+            name: "on-device summary (Apple Foundation Models)",
             status: .ok,
             remediation: nil
         )

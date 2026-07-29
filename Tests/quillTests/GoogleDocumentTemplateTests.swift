@@ -11,7 +11,15 @@ final class GoogleDocumentTemplateTests: XCTestCase {
                 startedAt: Date(timeIntervalSince1970: 2_000_000_000),
                 location: "Google Meet",
                 meetingContext: "Review launch readiness.",
-                summary: "# Summary\n\nThe launch remains on track.",
+                summary: """
+                # Summary
+
+                The launch remains on track.
+
+                ## Decisions
+
+                - [1:05] Ship on Friday.
+                """,
                 transcriptSegments: [
                     .init(
                         speaker: "me",
@@ -37,6 +45,9 @@ final class GoogleDocumentTemplateTests: XCTestCase {
         XCTAssertTrue(template.text.contains("Summary\n"))
         XCTAssertTrue(template.text.contains("The launch remains on track."))
         XCTAssertFalse(template.text.contains("# Summary"))
+        XCTAssertFalse(template.text.contains("## Decisions"))
+        XCTAssertTrue(template.text.contains("Decisions\n"))
+        XCTAssertTrue(template.text.contains("• [1:05] Ship on Friday."))
         XCTAssertTrue(template.text.contains("0:00  You\n"))
         XCTAssertTrue(template.text.contains("1:05  Others\n"))
         XCTAssertTrue(template.text.contains("audio processed locally"))

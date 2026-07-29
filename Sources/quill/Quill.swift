@@ -10,6 +10,7 @@ struct Quill: AsyncParsableCommand {
         subcommands: [
             Run.self,
             Doctor.self,
+            SummarizeCommand.self,
             RetentionCommand.self,
             GoogleCommand.self,
             Install.self,
@@ -77,6 +78,32 @@ struct Doctor: ParsableCommand {
         if !DoctorReport.allOK(checks) {
             throw ExitCode(1)
         }
+    }
+}
+
+struct SummarizeCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "summarize",
+        abstract: "Generate a private, on-device Apple summary for one transcript."
+    )
+
+    @Argument(help: "Session directory containing transcript.json.")
+    var session: String
+
+    @Flag(name: .long, help: "Replace an existing summary.")
+    var force = false
+
+    mutating func run() async throws {
+        let expanded = (session as NSString).expandingTildeInPath
+        let sessionURL = URL(fileURLWithPath: expanded, isDirectory: true)
+        print("Summarizing locally with Apple Foundation Models…")
+        let coordinator = SummarizationCoordinator(enabled: true)
+        let summary = try await coordinator.summarize(
+            session: sessionURL,
+            force: force
+        )
+        print("Summary: \(sessionURL.appendingPathComponent("summary.md").path)")
+        print("Engine: \(summary.engine) (\(summary.model))")
     }
 }
 
@@ -187,6 +214,16 @@ struct GoogleExportCommand: AsyncParsableCommand {
     mutating func run() async throws {
         let expanded = (session as NSString).expandingTildeInPath
         let sessionURL = URL(fileURLWithPath: expanded, isDirectory: true)
+        if Config.summarizationEnabled() {
+            do {
+                let summarization = SummarizationCoordinator(enabled: true)
+                _ = try await summarization.summarize(session: sessionURL)
+            } catch {
+                FileHandle.standardError.write(Data(
+                    "warning: on-device summary failed (\(error)); exporting transcript without it\n".utf8
+                ))
+            }
+        }
         let google = GoogleExportCoordinator(
             settings: Config.googleIntegrationSettings()
         )
@@ -241,6 +278,7 @@ final class AppController {
                 }
             }
             await transcription.resumePending(root: root)
+            await transcription.resumePendingSummaries(root: root)
             await transcription.resumeGoogleExports(root: root)
         }
 
@@ -311,6 +349,8 @@ final class AppController {
             menuBar.updateTranscription(
                 queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
             )
+        case .summarizing(let name):
+            menuBar.updateTranscription("summarizing \(name) · on-device")
         case .failed(let name):
             menuBar.updateTranscription("transcription failed · \(name)")
         }

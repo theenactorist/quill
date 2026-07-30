@@ -2,6 +2,19 @@ import AppKit
 import ArgumentParser
 import Foundation
 
+/// `NSApplication.run()` owns the main thread for the lifetime of the app.
+/// Work enqueued onto Swift's main executor from background actors would wait
+/// behind that call forever, so UI callbacks enter through AppKit's run loop.
+private func performOnAppRunLoop(
+    _ operation: @escaping @MainActor @Sendable () -> Void
+) {
+    DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+            operation()
+        }
+    }
+}
+
 @main
 struct Quill: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -277,12 +290,14 @@ final class AppController {
         menuBar.update(recording: false, elapsed: nil)
         dashboard.model.updateRecording(recording: false, elapsed: nil)
 
-        Task { [transcription, root] in
-            await transcription.setStatusHandler { status in
-                Task { @MainActor [weak self] in
-                    self?.showTranscription(status)
-                }
+        let statusHandler: @Sendable (TranscriptionCoordinator.Status) -> Void = {
+            [weak self] status in
+            performOnAppRunLoop { [weak self] in
+                self?.showTranscription(status)
             }
+        }
+        Task.detached { [transcription, root, statusHandler] in
+            await transcription.setStatusHandler(statusHandler)
             await transcription.resumePending(root: root)
             await transcription.resumePendingSummaries(root: root)
             await transcription.resumeGoogleExports(root: root)
@@ -353,7 +368,9 @@ final class AppController {
         dashboard.model.refreshSessions()
 
         let dir = session.dir
-        Task { [transcription] in await transcription.enqueue(dir) }
+        Task.detached { [transcription, dir] in
+            await transcription.enqueue(dir)
+        }
     }
 
     private func showTranscription(_ status: TranscriptionCoordinator.Status) {
@@ -416,7 +433,7 @@ final class AppController {
     private func runRetentionCleanup() {
         let policy = Config.audioRetentionPolicy()
         guard policy.isEnabled else { return }
-        Task { [retention, root] in
+        Task.detached { [retention, root] in
             let report = await retention.cleanup(root: root, policy: policy)
             report.logIfNeeded()
         }

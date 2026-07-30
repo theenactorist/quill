@@ -52,6 +52,17 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `google-doc.json` | successful Google export receipt + document URL (when enabled) |
 | `retention.json` | raw-audio deletion receipt (after the retention period) |
 
+The dashboard shows the active pipeline and recent meetings. For a
+terminal-level trace of one session, follow its log:
+
+```sh
+tail -f ~/Recordings/<yyyy.MM.dd-HHmm>/transcribe.log
+```
+
+The log is created as soon as model preparation starts, including during the
+one-time model download. A completed local transcript appears as
+`transcript.md`; a successful Google export adds `google-doc.json`.
+
 Two tracks on purpose: speech models do better on clean single-source audio,
 and mic-vs-system is free two-party diarization — `me` vs `them` with no
 speaker-identification model. CAF on purpose: unlike m4a, it needs no

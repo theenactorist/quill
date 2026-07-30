@@ -222,6 +222,13 @@ actor TranscriptionCoordinator {
 
     private func transcribe(_ dir: URL) async throws {
         let meta = try SessionMeta.read(from: dir)
+        if engine == nil {
+            log(
+                dir,
+                "preparing local transcription model "
+                    + "(first use may download about 600 MB)"
+            )
+        }
         let engine = try await preparedEngine()
 
         var merged: [Transcript.Segment] = []

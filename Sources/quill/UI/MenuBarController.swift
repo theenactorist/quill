@@ -1,8 +1,7 @@
 import AppKit
 
 /// Status bar item in the top-right of the menu bar. Shows recording state at
-/// a glance and provides the only persistent control surface for the daemon
-/// (since we run as `.accessory` — no dock icon, no main window).
+/// a glance and provides a compact companion to the main dashboard.
 @MainActor
 final class MenuBarController {
     private let statusItem: NSStatusItem
@@ -11,6 +10,7 @@ final class MenuBarController {
     private let toggleItem: NSMenuItem
 
     var onToggle: (() -> Void)?
+    var onOpenDashboard: (() -> Void)?
     var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -30,6 +30,13 @@ final class MenuBarController {
         menu.addItem(transcriptionLabel)
 
         menu.addItem(.separator())
+
+        let openDashboard = NSMenuItem(
+            title: "Open Quill",
+            action: #selector(openDashboardClicked),
+            keyEquivalent: ""
+        )
+        menu.addItem(openDashboard)
 
         toggleItem = NSMenuItem(
             title: "Start recording",
@@ -54,7 +61,7 @@ final class MenuBarController {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, openFolder, quit] {
+        for item in [openDashboard, toggleItem, openFolder, quit] {
             item.target = self
         }
 
@@ -109,6 +116,7 @@ final class MenuBarController {
     }
 
     @objc private func toggleClicked() { onToggle?() }
+    @objc private func openDashboardClicked() { onOpenDashboard?() }
     @objc private func openFolderClicked() { onOpenFolder?() }
     @objc private func quitClicked() { onQuit?() }
 }

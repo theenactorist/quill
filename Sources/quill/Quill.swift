@@ -259,6 +259,7 @@ struct GoogleLogoutCommand: AsyncParsableCommand {
 final class AppController {
     private let root: URL
     private let menuBar = MenuBarController()
+    private let dashboard: DashboardWindowController
     private let transcription = TranscriptionCoordinator()
     private let retention = AudioRetentionCoordinator()
     private var session: RecordingSession?
@@ -267,10 +268,14 @@ final class AppController {
 
     init(root: URL) {
         self.root = root
+        dashboard = DashboardWindowController(root: root)
+        dashboard.model.onToggleRecording = { [weak self] in self?.toggle() }
         menuBar.onToggle = { [weak self] in self?.toggle() }
+        menuBar.onOpenDashboard = { [weak self] in self?.dashboard.show() }
         menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         menuBar.update(recording: false, elapsed: nil)
+        dashboard.model.updateRecording(recording: false, elapsed: nil)
 
         Task { [transcription, root] in
             await transcription.setStatusHandler { status in
@@ -290,6 +295,7 @@ final class AppController {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.runRetentionCleanup() }
         }
+        dashboard.show()
     }
 
     /// Stop any live session cleanly (finalizing files) and exit.
@@ -316,11 +322,13 @@ final class AppController {
             FileHandle.standardError.write(Data("● recording → \(newSession.dir.path)\n".utf8))
         } catch {
             FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
+            dashboard.model.showRecordingError("\(error)")
             notifyUser(title: "quill — recording failed", body: "\(error)")
             return
         }
 
         menuBar.update(recording: true, elapsed: "0:00")
+        dashboard.model.updateRecording(recording: true, elapsed: "0:00")
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -337,6 +345,12 @@ final class AppController {
         ticker?.invalidate()
         ticker = nil
         menuBar.update(recording: false, elapsed: nil)
+        dashboard.model.updateRecording(recording: false, elapsed: nil)
+        dashboard.model.updatePipeline(
+            phase: .transcribing,
+            text: "Preparing the local transcript"
+        )
+        dashboard.model.refreshSessions()
 
         let dir = session.dir
         Task { [transcription] in await transcription.enqueue(dir) }
@@ -346,23 +360,52 @@ final class AppController {
         switch status {
         case .idle:
             menuBar.updateTranscription(nil)
+            dashboard.model.updatePipeline(
+                phase: .complete,
+                text: "Meeting notes are ready"
+            )
         case .transcribing(let name, let queued):
             menuBar.updateTranscription(
                 queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
             )
+            dashboard.model.updatePipeline(
+                phase: .transcribing,
+                text:
+                    queued > 0
+                    ? "Transcribing locally · \(queued) queued"
+                    : "Transcribing locally"
+            )
         case .summarizing(let name):
             menuBar.updateTranscription("summarizing \(name) · on-device")
+            dashboard.model.updatePipeline(
+                phase: .summarizing,
+                text: "Summarizing with Apple on-device"
+            )
+        case .exporting(let name):
+            menuBar.updateTranscription("exporting \(name) · Google Docs")
+            dashboard.model.updatePipeline(
+                phase: .exporting,
+                text: "Creating the formatted Google Doc"
+            )
         case .failed(let name):
             menuBar.updateTranscription("transcription failed · \(name)")
+            dashboard.model.updatePipeline(
+                phase: .failed,
+                text: "Transcription failed · \(name)"
+            )
         }
     }
 
     private func tick() {
         guard let session else { return }
+        let elapsed = Self.format(
+            Date().timeIntervalSince(session.startedAt)
+        )
         menuBar.update(
             recording: true,
-            elapsed: Self.format(Date().timeIntervalSince(session.startedAt))
+            elapsed: elapsed
         )
+        dashboard.model.updateRecording(recording: true, elapsed: elapsed)
     }
 
     private func openFolder() {

@@ -1,14 +1,16 @@
 # quill
 
-A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
-click records your mic and all system audio as two separate tracks; when you
-stop, quill transcribes both on-device and writes a speaker-tagged transcript.
+A local-first macOS meeting recorder + transcriber with a native dashboard and
+menu-bar control. One click records your mic and all system audio as two
+separate tracks; when you stop, quill transcribes both on-device and writes a
+speaker-tagged transcript.
 By default, nothing leaves the machine. The optional Google export sends the
 finished transcript and matched Calendar context to a Google Doc; raw audio is
 never uploaded.
 
-Named for the feather. Sibling of [parrot](https://github.com/digimata/parrot), same skeleton: single
-Swift binary, menu-bar tray, no app bundle.
+Named for the feather. Sibling of [parrot](https://github.com/digimata/parrot),
+same skeleton: single Swift binary, native SwiftUI window, menu-bar tray, no app
+bundle.
 
 ## Install
 
@@ -25,14 +27,15 @@ transcription speed.
 
 ## How to use
 
-1. **Run it** (`quill` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** First use prompts
-   for microphone and System Audio Recording permissions. While recording, the
-   icon turns red with a running elapsed counter, and macOS shows the purple
+1. **Run it** (`quill` in a terminal, or the LaunchAgent). The Quill dashboard
+   opens and the feather remains available in the menu bar.
+2. **Choose Start recording** in the window or menu. First use prompts for
+   microphone and System Audio Recording permissions. While recording, the
+   window shows a live timer, the feather turns red, and macOS shows the purple
    recording indicator.
-3. **Click → Stop recording** when the meeting ends. Transcription starts
-   automatically (the menu shows progress); a notification fires when the
-   transcript is ready.
+3. **Choose Stop recording** when the meeting ends. The meeting spine shows
+   local transcription, Apple summarization, Google export, and audio retention
+   progress. Closing the window keeps the menu-bar recorder running.
 
 Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 
@@ -213,7 +216,9 @@ summary.
 - **AVAudioEngine** — mic capture
 - **AVAudioFile** — streaming AAC encode into CAF
 - **FluidAudio / Parakeet** — on-device Core ML transcription
-- **NSStatusItem** — the whole UI
+- **SwiftUI + NSWindow** — native recording dashboard and recent meetings
+- **NSStatusItem** — compact menu-bar control that remains after closing the
+  dashboard
 
 ## Gotchas
 

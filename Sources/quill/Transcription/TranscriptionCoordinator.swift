@@ -12,6 +12,7 @@ actor TranscriptionCoordinator {
         case idle
         case transcribing(session: String, queued: Int)
         case summarizing(session: String)
+        case exporting(session: String)
         case failed(session: String)
     }
 
@@ -61,6 +62,7 @@ actor TranscriptionCoordinator {
             }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         for dir in pending {
+            publish(.exporting(session: dir.lastPathComponent))
             do {
                 if let result = try await google.exportIfEnabled(session: dir) {
                     log(dir, "Google Doc exported: \(result.documentURL.absoluteString)")
@@ -76,6 +78,9 @@ actor TranscriptionCoordinator {
             } catch {
                 log(dir, "Google export failed: \(error)")
             }
+        }
+        if !pending.isEmpty {
+            publish(.idle)
         }
     }
 
@@ -177,10 +182,16 @@ actor TranscriptionCoordinator {
                     }
                 }
                 do {
-                    if sessionRequestedGoogleExport(dir),
-                        let result = try await google.exportIfEnabled(session: dir)
-                    {
-                        log(dir, "Google Doc exported: \(result.documentURL.absoluteString)")
+                    if sessionRequestedGoogleExport(dir) {
+                        publish(.exporting(session: dir.lastPathComponent))
+                        if let result = try await google.exportIfEnabled(
+                            session: dir
+                        ) {
+                            log(
+                                dir,
+                                "Google Doc exported: \(result.documentURL.absoluteString)"
+                            )
+                        }
                     }
                 } catch {
                     log(dir, "Google export failed: \(error)")

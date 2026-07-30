@@ -19,7 +19,7 @@ struct Quill: AsyncParsableCommand {
     )
 }
 
-struct Run: ParsableCommand {
+struct Run: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "run",
         abstract: "Run the menu-bar daemon (default)."
@@ -28,15 +28,16 @@ struct Run: ParsableCommand {
     @Option(name: .long, help: "Recordings root directory (overrides the config file).")
     var out: String?
 
-    func run() throws {
-        // ArgumentParser invokes run() on the main thread; promote that fact
-        // to the type system so AppKit calls are cleanly isolated.
-        try MainActor.assumeIsolated { try runMain() }
+    mutating func run() async throws {
+        let outputOverride = out
+        try await MainActor.run {
+            try Self.runMain(outputOverride: outputOverride)
+        }
     }
 
     @MainActor
-    private func runMain() throws {
-        let root = Config.resolveRoot(cliOverride: out)
+    private static func runMain(outputOverride: String?) throws {
+        let root = Config.resolveRoot(cliOverride: outputOverride)
 
         // Non-blocking: permissions prompt on first recording, so warnings at
         // startup are informational, not fatal.

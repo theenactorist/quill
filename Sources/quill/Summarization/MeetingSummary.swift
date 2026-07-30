@@ -36,12 +36,15 @@ struct MeetingSummary: Codable, Equatable, Sendable {
     func write(to session: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self).write(
-            to: session.appendingPathComponent("summary.json"),
-            options: .atomic
-        )
+        // summary.json is the recovery commit marker. Write the human-readable
+        // companion first so a crash can never leave a "complete" JSON marker
+        // while Google export still sees a missing summary.md.
         try Data(renderedMarkdown.utf8).write(
             to: session.appendingPathComponent("summary.md"),
+            options: .atomic
+        )
+        try encoder.encode(self).write(
+            to: session.appendingPathComponent("summary.json"),
             options: .atomic
         )
     }

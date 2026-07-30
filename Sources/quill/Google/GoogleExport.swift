@@ -59,12 +59,40 @@ actor GoogleExportCoordinator {
         GoogleDocReceipt.read(from: session)?.status == "exported"
     }
 
+    nonisolated static func needsExportOrSummaryRefresh(
+        session: URL
+    ) -> Bool {
+        guard let receipt = GoogleDocReceipt.read(from: session) else {
+            return true
+        }
+        guard receipt.status == "exported" else { return true }
+        return receipt.canRefreshSummary
+            && SessionExportContext.hasUsableSummary(in: session)
+    }
+
     func export(session: URL) async throws -> GoogleExportResult {
         let context = try SessionExportContext.read(from: session)
         let existing = GoogleDocReceipt.read(from: session)
         if let existing, existing.status == "exported",
             let result = existing.result
         {
+            if existing.canRefreshSummary,
+                let summary = context.summary,
+                let replacement =
+                    GoogleDocumentTemplate.makeSummaryReplacement(
+                        markdown: summary
+                    ),
+                let summaryTabID = existing.summaryTabID
+            {
+                return try await refreshExportedSummary(
+                    context: context,
+                    receipt: existing,
+                    result: result,
+                    summaryTabID: summaryTabID,
+                    replacement: replacement,
+                    session: session
+                )
+            }
             return result
         }
 
@@ -149,15 +177,70 @@ actor GoogleExportCoordinator {
         let documentData = try await readDocumentWithTabs(
             documentID: documentID
         )
-        let contentRequests = GoogleDocumentContentPlanner.requests(
+        let snapshot: GoogleDocumentSnapshot
+        do {
+            snapshot = try GoogleDocumentSnapshot.decodeAPIResponse(
+                documentData
+            )
+        } catch {
+            throw GoogleIntegrationError.invalidResponse(
+                "Docs tab content JSON"
+            )
+        }
+        var contentRequests = GoogleDocumentContentPlanner.requests(
             template: template,
             tabIDs: tabIDs,
             existingDocumentData: documentData
         )
+        var requiredRevisionID = snapshot.revisionID
+        var summaryExportStatus =
+            context.hasUsableSummary
+            ? GoogleDocReceipt.summaryComplete
+            : GoogleDocReceipt.summaryFallback
+
+        // A prior content batch may have committed its placeholder remotely
+        // while the final receipt write was lost. If a local summary has since
+        // completed, repair that exact fallback in the same recovery batch.
+        if let summary = context.summary,
+            let replacement =
+                GoogleDocumentTemplate.makeSummaryReplacement(
+                    markdown: summary
+                )
+        {
+            let summaryMarkerWasPresent = documentData.contains(
+                Data(template.summaryTab.marker.utf8)
+            )
+            switch GoogleSummaryRefreshPlanner.decide(
+                snapshot: snapshot,
+                summaryTabID: tabIDs.summary,
+                expectedMarker: template.summaryTab.marker,
+                fallbackText: GoogleDocumentTemplate.unavailableSummaryText,
+                replacement: replacement
+            ) {
+            case .update(let plan):
+                contentRequests = plan.requests + contentRequests
+                requiredRevisionID = plan.revisionID
+                summaryExportStatus = GoogleDocReceipt.summaryComplete
+            case .alreadyCurrent:
+                summaryExportStatus = GoogleDocReceipt.summaryComplete
+            case .skipUnmanaged:
+                summaryExportStatus =
+                    summaryMarkerWasPresent
+                    ? GoogleDocReceipt.summaryUserModified
+                    : GoogleDocReceipt.summaryComplete
+            case .skipModified:
+                summaryExportStatus = GoogleDocReceipt.summaryUserModified
+            case .retryableInvalidState:
+                throw GoogleIntegrationError.invalidResponse(
+                    "Docs Summary tab revision"
+                )
+            }
+        }
         if !contentRequests.isEmpty {
             try await applyDocumentUpdates(
                 documentID: documentID,
-                requests: contentRequests
+                requests: contentRequests,
+                requiredRevisionID: requiredRevisionID
             )
         }
 
@@ -165,7 +248,8 @@ actor GoogleExportCoordinator {
             documentID: documentID,
             documentURL: documentURL,
             event: event,
-            tabIDs: tabIDs
+            tabIDs: tabIDs,
+            summaryExportStatus: summaryExportStatus
         )
         try receipt.write(to: session)
         return GoogleExportResult(
@@ -189,6 +273,61 @@ actor GoogleExportCoordinator {
             recordingStart: startedAt,
             recordingEnd: endedAt
         )
+    }
+
+    private func refreshExportedSummary(
+        context: SessionExportContext,
+        receipt: GoogleDocReceipt,
+        result: GoogleExportResult,
+        summaryTabID: String,
+        replacement: GoogleDocumentTabTemplate,
+        session: URL
+    ) async throws -> GoogleExportResult {
+        let documentData = try await readDocumentWithTabs(
+            documentID: receipt.documentID
+        )
+        let snapshot: GoogleDocumentSnapshot
+        do {
+            snapshot = try GoogleDocumentSnapshot.decodeAPIResponse(
+                documentData
+            )
+        } catch {
+            throw GoogleIntegrationError.invalidResponse(
+                "Docs tab content JSON"
+            )
+        }
+        let decision = GoogleSummaryRefreshPlanner.decide(
+            snapshot: snapshot,
+            summaryTabID: summaryTabID,
+            expectedMarker:
+                "Quill export v2: \(context.sessionID):summary",
+            fallbackText: GoogleDocumentTemplate.unavailableSummaryText,
+            replacement: replacement
+        )
+        let receiptStatus: String
+        switch decision {
+        case .update(let plan):
+            try await applyDocumentUpdates(
+                documentID: receipt.documentID,
+                requests: plan.requests,
+                requiredRevisionID: plan.revisionID
+            )
+            receiptStatus = GoogleDocReceipt.summaryComplete
+        case .alreadyCurrent:
+            receiptStatus = GoogleDocReceipt.summaryComplete
+        case .skipUnmanaged, .skipModified:
+            // Never overwrite an edited or unrecognized tab. Recording this
+            // state prevents a network inspection on every future launch.
+            receiptStatus = GoogleDocReceipt.summaryUserModified
+        case .retryableInvalidState:
+            throw GoogleIntegrationError.invalidResponse(
+                "Docs Summary tab revision"
+            )
+        }
+        try receipt.recordingSummaryRefresh(
+            status: receiptStatus
+        ).write(to: session)
+        return result
     }
 
     private func listEvents(from start: Date, to end: Date) async throws
@@ -617,6 +756,211 @@ enum GoogleDocumentContentPlanner {
     }
 }
 
+struct GoogleDocumentTextRun: Equatable, Sendable {
+    let startIndex: Int
+    let endIndex: Int
+    let content: String
+}
+
+struct GoogleDocumentTabSnapshot: Equatable, Sendable {
+    let id: String
+    let title: String
+    let textRuns: [GoogleDocumentTextRun]
+
+    var text: String {
+        textRuns.map(\.content).joined()
+    }
+
+    /// Google indexes are UTF-16 offsets. Only return a replacement range when
+    /// the exact text occurs once across contiguous server-provided text runs;
+    /// an edited, structurally separated, or ambiguous fallback is deliberately
+    /// left untouched.
+    func uniqueUTF16Range(of exactText: String) -> Range<Int>? {
+        let matches = utf16Ranges(of: exactText)
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    func containsContiguous(_ exactText: String) -> Bool {
+        !utf16Ranges(of: exactText).isEmpty
+    }
+
+    private func utf16Ranges(of exactText: String) -> [Range<Int>] {
+        guard !exactText.isEmpty else { return [] }
+        var matches: [Range<Int>] = []
+        for run in contiguousRuns {
+            var searchStart = run.content.startIndex
+            while searchStart < run.content.endIndex,
+                let match = run.content.range(
+                    of: exactText,
+                    range: searchStart..<run.content.endIndex
+                )
+            {
+                let offset = run.content[..<match.lowerBound].utf16.count
+                let start = run.startIndex + offset
+                matches.append(start..<(start + exactText.utf16.count))
+                searchStart = match.upperBound
+            }
+        }
+        return matches
+    }
+
+    private var contiguousRuns: [GoogleDocumentTextRun] {
+        var groups: [GoogleDocumentTextRun] = []
+        for run in textRuns.sorted(by: { $0.startIndex < $1.startIndex }) {
+            if let previous = groups.last,
+                previous.endIndex == run.startIndex
+            {
+                groups[groups.count - 1] = GoogleDocumentTextRun(
+                    startIndex: previous.startIndex,
+                    endIndex: run.endIndex,
+                    content: previous.content + run.content
+                )
+            } else {
+                groups.append(run)
+            }
+        }
+        return groups
+    }
+}
+
+struct GoogleDocumentSnapshot: Equatable, Sendable {
+    let revisionID: String?
+    let tabs: [GoogleDocumentTabSnapshot]
+
+    static func decodeAPIResponse(_ data: Data) throws
+        -> GoogleDocumentSnapshot
+    {
+        let response = try JSONDecoder().decode(
+            GoogleDocumentStructureResponse.self,
+            from: data
+        )
+        var snapshots: [GoogleDocumentTabSnapshot] = []
+        func append(_ tabs: [GoogleAPITab]) {
+            for tab in tabs {
+                let content = tab.documentTab?.body?.content ?? []
+                let runs: [GoogleDocumentTextRun] = content.flatMap {
+                    element -> [GoogleDocumentTextRun] in
+                        element.paragraph?.elements?.compactMap { element in
+                            guard
+                                let start = element.startIndex,
+                                let end = element.endIndex,
+                                let content = element.textRun?.content,
+                                end > start,
+                                end - start == content.utf16.count,
+                                (
+                                    element.suggestedInsertionIDs?.isEmpty
+                                        ?? true
+                                ),
+                                (
+                                    element.suggestedDeletionIDs?.isEmpty
+                                        ?? true
+                                )
+                            else { return nil }
+                            return GoogleDocumentTextRun(
+                                startIndex: start,
+                                endIndex: end,
+                                content: content
+                            )
+                        } ?? []
+                }
+                snapshots.append(
+                    GoogleDocumentTabSnapshot(
+                        id: tab.tabProperties.tabID,
+                        title: tab.tabProperties.title ?? "",
+                        textRuns: runs
+                    )
+                )
+                append(tab.childTabs ?? [])
+            }
+        }
+        append(response.tabs ?? [])
+        guard !snapshots.isEmpty else {
+            throw GoogleIntegrationError.invalidResponse(
+                "Docs tab content JSON"
+            )
+        }
+        return GoogleDocumentSnapshot(
+            revisionID: response.revisionID,
+            tabs: snapshots
+        )
+    }
+}
+
+struct GoogleSummaryRefreshPlan {
+    let revisionID: String
+    let tabID: String
+    let replacementRange: Range<Int>
+    let replacement: GoogleDocumentTabTemplate
+
+    var requests: [[String: Any]] {
+        var result: [[String: Any]] = [
+            [
+                "deleteContentRange": [
+                    "range": [
+                        "startIndex": replacementRange.lowerBound,
+                        "endIndex": replacementRange.upperBound,
+                        "tabId": tabID,
+                    ],
+                ],
+            ],
+        ]
+        result += replacement.requests(
+            tabID: tabID,
+            insertionIndex: replacementRange.lowerBound
+        )
+        return result
+    }
+}
+
+enum GoogleSummaryRefreshDecision {
+    case update(GoogleSummaryRefreshPlan)
+    case alreadyCurrent
+    case skipUnmanaged
+    case skipModified
+    case retryableInvalidState
+}
+
+enum GoogleSummaryRefreshPlanner {
+    static func decide(
+        snapshot: GoogleDocumentSnapshot,
+        summaryTabID: String,
+        expectedMarker: String,
+        fallbackText: String,
+        replacement: GoogleDocumentTabTemplate
+    ) -> GoogleSummaryRefreshDecision {
+        guard
+            let tab = snapshot.tabs.first(where: { $0.id == summaryTabID }),
+            tab.uniqueUTF16Range(of: expectedMarker) != nil
+        else {
+            return .skipUnmanaged
+        }
+
+        let replacementSignature = replacement.text.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        let replacementIsPresent =
+            !replacementSignature.isEmpty
+            && tab.containsContiguous(replacementSignature)
+        if let range = tab.uniqueUTF16Range(of: fallbackText) {
+            guard !replacementIsPresent else {
+                return .skipModified
+            }
+            guard let revisionID = snapshot.revisionID else {
+                return .retryableInvalidState
+            }
+            return .update(
+                GoogleSummaryRefreshPlan(
+                    revisionID: revisionID,
+                    tabID: summaryTabID,
+                    replacementRange: range,
+                    replacement: replacement
+                )
+            )
+        }
+        return replacementIsPresent ? .alreadyCurrent : .skipModified
+    }
+}
+
 private struct GoogleDocumentStructureResponse: Decodable {
     let revisionID: String?
     let tabs: [GoogleAPITab]?
@@ -629,6 +973,8 @@ private struct GoogleDocumentStructureResponse: Decodable {
 
 private struct GoogleAPITab: Decodable {
     let tabProperties: GoogleAPITabProperties
+    let documentTab: GoogleAPIDocumentTab?
+    let childTabs: [GoogleAPITab]?
 }
 
 private struct GoogleAPITabProperties: Decodable {
@@ -643,6 +989,42 @@ private struct GoogleAPITabProperties: Decodable {
     }
 }
 
+private struct GoogleAPIDocumentTab: Decodable {
+    let body: GoogleAPIBody?
+}
+
+private struct GoogleAPIBody: Decodable {
+    let content: [GoogleAPIStructuralElement]?
+}
+
+private struct GoogleAPIStructuralElement: Decodable {
+    let paragraph: GoogleAPIParagraph?
+}
+
+private struct GoogleAPIParagraph: Decodable {
+    let elements: [GoogleAPIParagraphElement]?
+}
+
+private struct GoogleAPIParagraphElement: Decodable {
+    let startIndex: Int?
+    let endIndex: Int?
+    let textRun: GoogleAPITextRun?
+    let suggestedInsertionIDs: [String]?
+    let suggestedDeletionIDs: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case startIndex
+        case endIndex
+        case textRun
+        case suggestedInsertionIDs = "suggestedInsertionIds"
+        case suggestedDeletionIDs = "suggestedDeletionIds"
+    }
+}
+
+private struct GoogleAPITextRun: Decodable {
+    let content: String?
+}
+
 private struct SessionExportContext {
     let sessionID: String
     let startedAt: Date
@@ -650,6 +1032,14 @@ private struct SessionExportContext {
     let transcript: String
     let transcriptSegments: [GoogleTranscriptSegment]
     let summary: String?
+
+    var hasUsableSummary: Bool {
+        Self.cleaned(summary) != nil
+    }
+
+    static func hasUsableSummary(in session: URL) -> Bool {
+        SummarizationCoordinator.hasCompleteSummary(session)
+    }
 
     static func read(from session: URL) throws -> SessionExportContext {
         let metaURL = session.appendingPathComponent("meta.json")
@@ -678,7 +1068,10 @@ private struct SessionExportContext {
             segments = []
         }
         let summaryURL = session.appendingPathComponent("summary.md")
-        let summary = try? String(contentsOf: summaryURL, encoding: .utf8)
+        let summary =
+            SummarizationCoordinator.hasCompleteSummary(session)
+            ? try? String(contentsOf: summaryURL, encoding: .utf8)
+            : nil
         return SessionExportContext(
             sessionID: session.lastPathComponent,
             startedAt: started,
@@ -696,6 +1089,16 @@ private struct SessionExportContext {
         if let date = fractional.date(from: string) { return date }
         return ISO8601DateFormatter().date(from: string)
     }
+
+    private static func cleaned(_ value: String?) -> String? {
+        guard
+            let value = value?.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ),
+            !value.isEmpty
+        else { return nil }
+        return value
+    }
 }
 
 private struct ExportTranscript: Decodable {
@@ -703,6 +1106,10 @@ private struct ExportTranscript: Decodable {
 }
 
 private struct GoogleDocReceipt: Codable {
+    static let summaryFallback = "fallback"
+    static let summaryComplete = "complete"
+    static let summaryUserModified = "user_modified"
+
     let version: Int
     let status: String
     let documentID: String
@@ -712,6 +1119,8 @@ private struct GoogleDocReceipt: Codable {
     let eventSummary: String?
     let summaryTabID: String?
     let transcriptTabID: String?
+    let summaryExportStatus: String?
+    let summaryRefreshedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case version
@@ -723,6 +1132,8 @@ private struct GoogleDocReceipt: Codable {
         case eventSummary = "event_summary"
         case summaryTabID = "summary_tab_id"
         case transcriptTabID = "transcript_tab_id"
+        case summaryExportStatus = "summary_export_status"
+        case summaryRefreshedAt = "summary_refreshed_at"
     }
 
     var result: GoogleExportResult? {
@@ -734,13 +1145,23 @@ private struct GoogleDocReceipt: Codable {
         )
     }
 
+    var canRefreshSummary: Bool {
+        version >= 2
+            && status == "exported"
+            && summaryTabID != nil
+            && (
+                summaryExportStatus == nil
+                    || summaryExportStatus == Self.summaryFallback
+            )
+    }
+
     static func created(
         documentID: String,
         documentURL: URL,
         event: GoogleCalendarEvent?
     ) -> GoogleDocReceipt {
         GoogleDocReceipt(
-            version: 2,
+            version: 3,
             status: "created",
             documentID: documentID,
             documentURL: documentURL.absoluteString,
@@ -748,7 +1169,9 @@ private struct GoogleDocReceipt: Codable {
             eventID: event?.id,
             eventSummary: event?.summary,
             summaryTabID: nil,
-            transcriptTabID: nil
+            transcriptTabID: nil,
+            summaryExportStatus: nil,
+            summaryRefreshedAt: nil
         )
     }
 
@@ -759,7 +1182,7 @@ private struct GoogleDocReceipt: Codable {
         tabIDs: GoogleDocumentTabIDs
     ) -> GoogleDocReceipt {
         GoogleDocReceipt(
-            version: 2,
+            version: 3,
             status: "tabs_ready",
             documentID: documentID,
             documentURL: documentURL.absoluteString,
@@ -767,7 +1190,9 @@ private struct GoogleDocReceipt: Codable {
             eventID: event?.id,
             eventSummary: event?.summary,
             summaryTabID: tabIDs.summary,
-            transcriptTabID: tabIDs.transcript
+            transcriptTabID: tabIDs.transcript,
+            summaryExportStatus: nil,
+            summaryRefreshedAt: nil
         )
     }
 
@@ -775,10 +1200,11 @@ private struct GoogleDocReceipt: Codable {
         documentID: String,
         documentURL: URL,
         event: GoogleCalendarEvent?,
-        tabIDs: GoogleDocumentTabIDs
+        tabIDs: GoogleDocumentTabIDs,
+        summaryExportStatus: String
     ) -> GoogleDocReceipt {
         GoogleDocReceipt(
-            version: 2,
+            version: 3,
             status: "exported",
             documentID: documentID,
             documentURL: documentURL.absoluteString,
@@ -786,7 +1212,30 @@ private struct GoogleDocReceipt: Codable {
             eventID: event?.id,
             eventSummary: event?.summary,
             summaryTabID: tabIDs.summary,
-            transcriptTabID: tabIDs.transcript
+            transcriptTabID: tabIDs.transcript,
+            summaryExportStatus: summaryExportStatus,
+            summaryRefreshedAt: nil
+        )
+    }
+
+    func recordingSummaryRefresh(status newStatus: String)
+        -> GoogleDocReceipt
+    {
+        GoogleDocReceipt(
+            version: max(version, 3),
+            status: status,
+            documentID: documentID,
+            documentURL: documentURL,
+            exportedAt: exportedAt,
+            eventID: eventID,
+            eventSummary: eventSummary,
+            summaryTabID: summaryTabID,
+            transcriptTabID: transcriptTabID,
+            summaryExportStatus: newStatus,
+            summaryRefreshedAt:
+                newStatus == Self.summaryComplete
+                ? ISO8601DateFormatter().string(from: Date())
+                : summaryRefreshedAt
         )
     }
 
@@ -804,7 +1253,9 @@ private struct GoogleDocReceipt: Codable {
             eventID: event?.id,
             eventSummary: event?.summary,
             summaryTabID: nil,
-            transcriptTabID: nil
+            transcriptTabID: nil,
+            summaryExportStatus: nil,
+            summaryRefreshedAt: nil
         )
     }
 

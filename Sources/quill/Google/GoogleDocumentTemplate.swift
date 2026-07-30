@@ -28,12 +28,15 @@ struct GoogleDocumentTabTemplate {
 
     /// Attach every request to one specific Google Docs tab. Without `tabId`,
     /// the API silently targets the first tab in a multi-tab document.
-    func requests(tabID: String) -> [[String: Any]] {
+    func requests(
+        tabID: String,
+        insertionIndex: Int = 1
+    ) -> [[String: Any]] {
         var targeted: [[String: Any]] = [
             [
                 "insertText": [
                     "location": [
-                        "index": 1,
+                        "index": insertionIndex,
                         "tabId": tabID,
                     ],
                     "text": text,
@@ -46,6 +49,13 @@ struct GoogleDocumentTabTemplate {
                 var operation = request[name] as? [String: Any],
                 var range = operation["range"] as? [String: Any]
             else { return nil }
+            let offset = insertionIndex - 1
+            if let start = range["startIndex"] as? Int {
+                range["startIndex"] = start + offset
+            }
+            if let end = range["endIndex"] as? Int {
+                range["endIndex"] = end + offset
+            }
             range["tabId"] = tabID
             operation["range"] = range
             return [name: operation]
@@ -57,6 +67,9 @@ struct GoogleDocumentTabTemplate {
 /// Two independently formatted tabs in one Google Doc. The first tab is the
 /// concise Apple summary; the second is the complete speaker transcript.
 struct GoogleDocumentTemplate {
+    static let unavailableSummaryText =
+        "No reliable on-device summary was available."
+
     let summaryTab: GoogleDocumentTabTemplate
     let transcriptTab: GoogleDocumentTabTemplate
 
@@ -91,7 +104,7 @@ struct GoogleDocumentTemplate {
         } else {
             summary.appendSection(
                 title: "Summary",
-                body: "No reliable on-device summary was available."
+                body: unavailableSummaryText
             )
         }
         let summaryMarker = "\(input.marker):summary"
@@ -163,6 +176,25 @@ struct GoogleDocumentTemplate {
                 styleRequests: transcript.requests,
                 marker: transcriptMarker
             )
+        )
+    }
+
+    /// Format only the generated summary body. This is used to replace the
+    /// exact fallback sentence in an already-exported tab while preserving its
+    /// meeting header, Calendar context, footer, and any user-added content.
+    static func makeSummaryReplacement(
+        markdown: String
+    ) -> GoogleDocumentTabTemplate? {
+        guard let markdown = cleaned(markdown) else { return nil }
+        var builder = Builder()
+        builder.appendMarkdownBody(
+            markdown,
+            excludingTitle: "Summary"
+        )
+        return GoogleDocumentTabTemplate(
+            text: builder.text,
+            styleRequests: builder.requests,
+            marker: ""
         )
     }
 
@@ -297,7 +329,16 @@ struct GoogleDocumentTemplate {
                 namedStyle: "HEADING_1",
                 spaceBelow: 4
             )
+            appendMarkdownBody(
+                markdown,
+                excludingTitle: title
+            )
+        }
 
+        mutating func appendMarkdownBody(
+            _ markdown: String,
+            excludingTitle title: String
+        ) {
             for rawLine in markdown.components(separatedBy: .newlines) {
                 let line = rawLine.trimmingCharacters(
                     in: .whitespacesAndNewlines

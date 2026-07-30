@@ -41,9 +41,10 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
-    /// Retry completed local transcripts that do not yet have a successful
-    /// Google Docs receipt. A missing authorization stops the pass after one
-    /// warning instead of producing one error per historical session.
+    /// Retry incomplete Google exports and refresh a v2/v3 Summary tab when a
+    /// previously missing local summary becomes available. A missing
+    /// authorization stops the pass after one warning instead of producing one
+    /// error per historical session.
     func resumeGoogleExports(root: URL) async {
         guard google.settings.enabled else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
@@ -58,7 +59,8 @@ actor TranscriptionCoordinator {
                         atPath: $0.appendingPathComponent("transcript.md").path
                     )
                     && sessionRequestedGoogleExport($0)
-                    && !GoogleExportCoordinator.hasSuccessfulReceipt(session: $0)
+                    && GoogleExportCoordinator
+                        .needsExportOrSummaryRefresh(session: $0)
             }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         for dir in pending {
@@ -99,9 +101,7 @@ actor TranscriptionCoordinator {
                 fm.fileExists(
                     atPath: $0.appendingPathComponent("transcript.json").path
                 )
-                    && !fm.fileExists(
-                        atPath: $0.appendingPathComponent("summary.json").path
-                    )
+                    && !SummarizationCoordinator.hasCompleteSummary($0)
                     && SummarizationCoordinator.sessionRequestedSummary($0)
             }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -124,7 +124,7 @@ actor TranscriptionCoordinator {
     /// Scan the recordings root for sessions that finished (meta.json exists)
     /// but were never transcribed. Folder names sort chronologically, so
     /// oldest-first is a name sort.
-    func resumePending(root: URL) {
+    func resumePending(root: URL) async {
         guard Config.transcriptionEnabled() else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: nil
@@ -145,7 +145,10 @@ actor TranscriptionCoordinator {
                 "resuming \(pending.count) untranscribed session(s)\n".utf8
             ))
         }
-        drainIfIdle()
+        guard !draining, !queue.isEmpty else { return }
+        draining = true
+        lastFailure = nil
+        await drain()
     }
 
     // MARK: -

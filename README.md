@@ -97,9 +97,12 @@ must be enabled and its model must be ready.
 
 Long meetings are handled hierarchically. Quill splits the timed transcript to
 fit the model's context window, summarizes each consecutive section, then
-recursively combines those notes. The final result includes an overview, key
-points, decisions, action items, and open questions. Evidence timestamps and
-deterministic grounding checks discard unsupported tasks, owners, deadlines,
+recursively combines those notes. Structured responses are allowed to finish
+within the remaining context window instead of being cut at a fixed output
+limit; a malformed response gets one smaller, deterministic retry. The final
+result includes an overview, key points, decisions, action items, and open
+questions. Evidence timestamps, low-information filtering, and deterministic
+grounding checks discard unsupported or garbled tasks, owners, deadlines,
 decisions, and questions rather than trusting generated structure blindly.
 
 Only sessions started while `summarization.enabled` is true are summarized
@@ -192,7 +195,11 @@ than displaying Markdown syntax. Each new document has a **Summary** tab for
 Calendar context and the Apple on-device summary, plus a **Transcript** tab for
 the complete timestamped conversation. A successful export writes
 `google-doc.json`; interrupted exports reconcile both tab IDs and recovery
-markers before writing, so they do not duplicate tabs or content.
+markers before writing, so they do not duplicate tabs or content. If a local
+summary initially fails and the Summary tab receives the explicit fallback,
+a later successful local retry replaces only that fallback sentence in the
+same tab. The refresh is tab-scoped and revision-guarded, preserving Calendar
+context, the Transcript tab, and user content elsewhere in the document.
 Only sessions started while `google.enabled` is true are auto-exported; enabling
 it later never backfills historical transcripts. Use `quill google export
 <dir>` when you deliberately want to export an older session.

@@ -32,6 +32,16 @@ actor SummarizationCoordinator {
                 from: data
             )
         {
+            let markdownURL = session.appendingPathComponent("summary.md")
+            let markdown = try? String(
+                contentsOf: markdownURL,
+                encoding: .utf8
+            )
+            if markdown?.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ).isEmpty != false {
+                try existing.write(to: session)
+            }
             return existing
         }
 
@@ -60,5 +70,22 @@ actor SummarizationCoordinator {
                 as? [String: Any]
         else { return false }
         return json["summary_requested"] as? Bool == true
+    }
+
+    nonisolated static func hasCompleteSummary(_ session: URL) -> Bool {
+        let jsonURL = session.appendingPathComponent("summary.json")
+        let markdownURL = session.appendingPathComponent("summary.md")
+        guard
+            let data = try? Data(contentsOf: jsonURL),
+            (try? JSONDecoder().decode(MeetingSummary.self, from: data)) != nil,
+            let markdown = try? String(
+                contentsOf: markdownURL,
+                encoding: .utf8
+            ),
+            !markdown.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ).isEmpty
+        else { return false }
+        return true
     }
 }

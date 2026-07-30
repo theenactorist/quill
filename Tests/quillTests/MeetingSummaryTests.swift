@@ -122,11 +122,89 @@ final class MeetingSummaryTests: XCTestCase {
         )
     }
 
+    func testCompleteSummaryRequiresBothValidArtifacts() throws {
+        let session = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: session,
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: session) }
+
+        let summary = makeSummary()
+        let jsonURL = session.appendingPathComponent("summary.json")
+        let markdownURL = session.appendingPathComponent("summary.md")
+
+        try JSONEncoder().encode(summary).write(to: jsonURL)
+        XCTAssertFalse(
+            SummarizationCoordinator.hasCompleteSummary(session)
+        )
+
+        try Data("  \n".utf8).write(to: markdownURL)
+        XCTAssertFalse(
+            SummarizationCoordinator.hasCompleteSummary(session)
+        )
+
+        try Data(summary.renderedMarkdown.utf8).write(to: markdownURL)
+        XCTAssertTrue(
+            SummarizationCoordinator.hasCompleteSummary(session)
+        )
+
+        try Data("{not-json".utf8).write(
+            to: jsonURL,
+            options: .atomic
+        )
+        XCTAssertFalse(
+            SummarizationCoordinator.hasCompleteSummary(session)
+        )
+
+        try FileManager.default.removeItem(at: jsonURL)
+        XCTAssertFalse(
+            SummarizationCoordinator.hasCompleteSummary(session)
+        )
+    }
+
+    func testCachedSummaryRepairsMissingMarkdownWithoutUsingModel()
+        async throws
+    {
+        let session = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: session,
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: session) }
+
+        let summary = makeSummary()
+        try JSONEncoder().encode(summary).write(
+            to: session.appendingPathComponent("summary.json")
+        )
+
+        let coordinator = SummarizationCoordinator(enabled: true)
+        let repaired = try await coordinator.summarize(session: session)
+
+        XCTAssertEqual(repaired, summary)
+        XCTAssertEqual(
+            try String(
+                contentsOf: session.appendingPathComponent("summary.md"),
+                encoding: .utf8
+            ),
+            summary.renderedMarkdown
+        )
+        XCTAssertTrue(
+            SummarizationCoordinator.hasCompleteSummary(session)
+        )
+    }
+
     @available(macOS 26.0, *)
     func testGroundingDropsInventedTasksOwnersDatesAndTimestamps() {
         let notes = ModelMeetingNotes(
             overview: "The team reviewed the meeting-note layout.",
             keyPoints: [
+                .init(
+                    text: "It's a problem, it's a user, I don't know.",
+                    timestamp: "0:00"
+                ),
                 .init(
                     text: "Speaker labels should be easy to scan.",
                     timestamp: "0:07"
@@ -150,7 +228,9 @@ final class MeetingSummaryTests: XCTestCase {
                     speaker: "me",
                     start_ms: 0,
                     end_ms: 5_000,
-                    text: "Let's verify the meeting-note layout."
+                    text:
+                        "It's a problem, it's a user, I don't know. "
+                        + "Let's verify the meeting-note layout."
                 ),
                 .init(
                     speaker: "them",
@@ -201,5 +281,18 @@ final class MeetingSummaryTests: XCTestCase {
         XCTAssertEqual(summary.actionItems[0].owner, "You")
         XCTAssertEqual(summary.actionItems[0].due, "Friday")
         XCTAssertEqual(summary.actionItems[0].timestamp, "1:05")
+    }
+
+    private func makeSummary() -> MeetingSummary {
+        MeetingSummary(
+            engine: "apple-foundation-models",
+            model: "system-language-model",
+            createdAt: "2026-07-30T20:00:00Z",
+            overview: "The team reviewed the release.",
+            keyPoints: ["The beta is ready."],
+            decisions: [],
+            actionItems: [],
+            openQuestions: []
+        )
     }
 }

@@ -33,6 +33,7 @@ struct DashboardSession: Identifiable, Equatable {
     let stageText: String
     let overview: String?
     let transcriptURL: URL?
+    let summaryURL: URL?
     let googleDocumentURL: URL?
     let audioStatus: String
 }
@@ -59,8 +60,6 @@ enum DashboardSessionScanner {
             )
         }
         .sorted { $0.id > $1.id }
-        .prefix(12)
-        .map { $0 }
     }
 
     private static func session(
@@ -90,9 +89,10 @@ enum DashboardSessionScanner {
             ? URL(string: google?["document_url"] as? String ?? "")
             : nil
 
-        let summaryURL = url.appendingPathComponent("summary.json")
-        let summary = json(at: summaryURL, fileManager: fileManager)
+        let summaryJSONURL = url.appendingPathComponent("summary.json")
+        let summary = json(at: summaryJSONURL, fileManager: fileManager)
         let overview = cleaned(summary?["overview"] as? String)
+        let summaryURL = url.appendingPathComponent("summary.md")
         let transcriptURL = url.appendingPathComponent("transcript.md")
         let hasTranscript = fileManager.fileExists(atPath: transcriptURL.path)
         let hasSummary = fileManager.fileExists(atPath: summaryURL.path)
@@ -119,6 +119,7 @@ enum DashboardSessionScanner {
             stageText: stage,
             overview: overview,
             transcriptURL: hasTranscript ? transcriptURL : nil,
+            summaryURL: hasSummary ? summaryURL : nil,
             googleDocumentURL: documentURL,
             audioStatus: audioStatus(
                 session: url,
@@ -585,7 +586,7 @@ private struct QuillDashboardView: View {
     private var recentMeetings: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Recent meetings")
+                Text("Meeting history")
                     .font(.headline)
                 Spacer()
                 Button("Refresh") {
@@ -620,7 +621,7 @@ private struct QuillDashboardView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(model.recentSessions) { session in
                         MeetingRow(
                             session: session,
@@ -759,6 +760,10 @@ private struct MeetingRow: View {
                 HStack(spacing: 10) {
                     if let transcript = session.transcriptURL {
                         Button("Transcript") { open(transcript) }
+                            .buttonStyle(.plain)
+                    }
+                    if let summary = session.summaryURL {
+                        Button("Summary") { open(summary) }
                             .buttonStyle(.plain)
                     }
                     if let document = session.googleDocumentURL {

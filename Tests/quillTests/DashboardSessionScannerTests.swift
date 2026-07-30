@@ -43,6 +43,9 @@ final class DashboardSessionScannerTests: XCTestCase {
         try Data("transcript".utf8).write(
             to: session.appendingPathComponent("transcript.md")
         )
+        try Data("summary".utf8).write(
+            to: session.appendingPathComponent("summary.md")
+        )
         try Data([0, 1, 2]).write(
             to: session.appendingPathComponent("mic.caf")
         )
@@ -66,6 +69,7 @@ final class DashboardSessionScannerTests: XCTestCase {
         )
         XCTAssertEqual(meetings[0].audioStatus, "Audio deletes in 5 days")
         XCTAssertNotNil(meetings[0].transcriptURL)
+        XCTAssertNotNil(meetings[0].summaryURL)
         XCTAssertNotNil(meetings[0].googleDocumentURL)
     }
 
@@ -103,6 +107,44 @@ final class DashboardSessionScannerTests: XCTestCase {
         )
         XCTAssertEqual(meeting.audioStatus, "Local audio deleted")
         XCTAssertEqual(meeting.stageText, "Recorded")
+    }
+
+    func testMeetingHistoryIsNotCappedAtTwelveSessions() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root,
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for day in 1...15 {
+            let dayText = String(format: "%02d", day)
+            let session = root.appendingPathComponent(
+                "2026.07.\(dayText)-0900",
+                isDirectory: true
+            )
+            try FileManager.default.createDirectory(
+                at: session,
+                withIntermediateDirectories: true
+            )
+            try writeJSON(
+                [
+                    "started": "2026-07-\(dayText)T13:00:00Z",
+                    "ended": "2026-07-\(dayText)T13:30:00Z",
+                    "duration_seconds": 1_800,
+                ],
+                to: session.appendingPathComponent("meta.json")
+            )
+        }
+
+        XCTAssertEqual(
+            DashboardSessionScanner.load(
+                root: root,
+                retentionDays: 7
+            ).count,
+            15
+        )
     }
 
     private func writeJSON(_ value: [String: Any], to url: URL) throws {

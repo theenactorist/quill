@@ -411,6 +411,7 @@ final class AppController {
                 text: "Transcription failed · \(name)"
             )
         }
+        dashboard.model.refreshSessions()
     }
 
     private func tick() {

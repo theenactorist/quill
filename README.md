@@ -52,7 +52,7 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `google-doc.json` | successful Google export receipt + document URL (when enabled) |
 | `retention.json` | raw-audio deletion receipt (after the retention period) |
 
-The dashboard shows the active pipeline and recent meetings. For a
+The dashboard shows the active pipeline and complete meeting history. For a
 terminal-level trace of one session, follow its log:
 
 ```sh
@@ -227,7 +227,7 @@ summary.
 - **AVAudioEngine** — mic capture
 - **AVAudioFile** — streaming AAC encode into CAF
 - **FluidAudio / Parakeet** — on-device Core ML transcription
-- **SwiftUI + NSWindow** — native recording dashboard and recent meetings
+- **SwiftUI + NSWindow** — native recording dashboard and meeting history
 - **NSStatusItem** — compact menu-bar control that remains after closing the
   dashboard
 

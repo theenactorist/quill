@@ -188,9 +188,11 @@ recording time, chooses the non-cancelled event with the greatest time overlap,
 and creates a Google Doc containing the event title, date, optional description,
 optional `summary.md`, and transcript. The document uses native Docs styles for
 the title, section headings, metadata, timestamps, and speaker labels rather
-than displaying Markdown syntax. A successful export writes `google-doc.json`;
-interrupted exports reuse the created document instead of immediately creating
-another.
+than displaying Markdown syntax. Each new document has a **Summary** tab for
+Calendar context and the Apple on-device summary, plus a **Transcript** tab for
+the complete timestamped conversation. A successful export writes
+`google-doc.json`; interrupted exports reconcile both tab IDs and recovery
+markers before writing, so they do not duplicate tabs or content.
 Only sessions started while `google.enabled` is true are auto-exported; enabling
 it later never backfills historical transcripts. Use `quill google export
 <dir>` when you deliberately want to export an older session.

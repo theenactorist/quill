@@ -18,23 +18,49 @@ struct GoogleDocumentInput {
     let marker: String
 }
 
-/// Plain document text plus the Docs API style operations that turn it into a
-/// readable meeting note. All positions use UTF-16 code units because Google
-/// Docs indices follow that convention rather than Swift grapheme counts.
-struct GoogleDocumentTemplate {
+/// One tab's text plus the style operations that turn it into a readable
+/// meeting artifact. Positions use UTF-16 code units because Google Docs
+/// indices follow that convention rather than Swift grapheme counts.
+struct GoogleDocumentTabTemplate {
     let text: String
     let styleRequests: [[String: Any]]
+    let marker: String
+
+    /// Attach every request to one specific Google Docs tab. Without `tabId`,
+    /// the API silently targets the first tab in a multi-tab document.
+    func requests(tabID: String) -> [[String: Any]] {
+        var targeted: [[String: Any]] = [
+            [
+                "insertText": [
+                    "location": [
+                        "index": 1,
+                        "tabId": tabID,
+                    ],
+                    "text": text,
+                ],
+            ],
+        ]
+        targeted += styleRequests.compactMap { request in
+            guard
+                let name = request.keys.first,
+                var operation = request[name] as? [String: Any],
+                var range = operation["range"] as? [String: Any]
+            else { return nil }
+            range["tabId"] = tabID
+            operation["range"] = range
+            return [name: operation]
+        }
+        return targeted
+    }
+}
+
+/// Two independently formatted tabs in one Google Doc. The first tab is the
+/// concise Apple summary; the second is the complete speaker transcript.
+struct GoogleDocumentTemplate {
+    let summaryTab: GoogleDocumentTabTemplate
+    let transcriptTab: GoogleDocumentTabTemplate
 
     static func make(input: GoogleDocumentInput) -> GoogleDocumentTemplate {
-        var builder = Builder()
-
-        let title = builder.append("\(input.title)\n")
-        builder.addParagraphStyle(
-            range: title,
-            namedStyle: "TITLE",
-            spaceBelow: 8
-        )
-
         let date = DateFormatter.localizedString(
             from: input.startedAt,
             dateStyle: .long,
@@ -44,46 +70,55 @@ struct GoogleDocumentTemplate {
         if let location = cleaned(input.location) {
             metadata += "  •  \(location)"
         }
-        let metadataRange = builder.append("\(metadata)\n\n")
-        builder.addTextStyle(
-            range: metadataRange,
-            properties: [
-                "foregroundColor": color(red: 0.38, green: 0.41, blue: 0.46),
-                "fontSize": points(10),
-            ],
-            fields: "foregroundColor,fontSize"
-        )
 
+        var summary = Builder()
+        appendHeader(
+            to: &summary,
+            title: input.title,
+            metadata: metadata
+        )
         if let context = cleaned(input.meetingContext) {
-            builder.appendSection(
+            summary.appendSection(
                 title: "Meeting context",
                 body: context
             )
         }
-        if let summary = cleaned(input.summary) {
-            builder.appendMarkdownSection(
+        if let summaryText = cleaned(input.summary) {
+            summary.appendMarkdownSection(
                 title: "Summary",
-                markdown: summary
+                markdown: summaryText
+            )
+        } else {
+            summary.appendSection(
+                title: "Summary",
+                body: "No reliable on-device summary was available."
             )
         }
+        let summaryMarker = "\(input.marker):summary"
+        appendFooter(to: &summary, marker: summaryMarker)
 
-        let transcriptHeading = builder.append("Transcript\n")
-        builder.addParagraphStyle(
+        var transcript = Builder()
+        appendHeader(
+            to: &transcript,
+            title: input.title,
+            metadata: metadata
+        )
+        let transcriptHeading = transcript.append("Transcript\n")
+        transcript.addParagraphStyle(
             range: transcriptHeading,
             namedStyle: "HEADING_1",
             spaceBelow: 6
         )
-
         if input.transcriptSegments.isEmpty {
-            _ = builder.append(
+            _ = transcript.append(
                 "\(cleanFallback(input.fallbackTranscript))\n\n"
             )
         } else {
             for segment in input.transcriptSegments {
-                let timestampRange = builder.append(
+                let timestampRange = transcript.append(
                     "\(clock(segment.start_ms))  "
                 )
-                builder.addTextStyle(
+                transcript.addTextStyle(
                     range: timestampRange,
                     properties: [
                         "foregroundColor": color(
@@ -96,10 +131,10 @@ struct GoogleDocumentTemplate {
                     fields: "foregroundColor,fontSize"
                 )
 
-                let speakerRange = builder.append(
+                let speakerRange = transcript.append(
                     "\(speakerLabel(segment.speaker))\n"
                 )
-                builder.addTextStyle(
+                transcript.addTextStyle(
                     range: speakerRange,
                     properties: [
                         "bold": true,
@@ -111,12 +146,54 @@ struct GoogleDocumentTemplate {
                     ],
                     fields: "bold,foregroundColor"
                 )
-                _ = builder.append("\(segment.text)\n\n")
+                _ = transcript.append("\(segment.text)\n\n")
             }
         }
+        let transcriptMarker = "\(input.marker):transcript"
+        appendFooter(to: &transcript, marker: transcriptMarker)
 
+        return GoogleDocumentTemplate(
+            summaryTab: GoogleDocumentTabTemplate(
+                text: summary.text,
+                styleRequests: summary.requests,
+                marker: summaryMarker
+            ),
+            transcriptTab: GoogleDocumentTabTemplate(
+                text: transcript.text,
+                styleRequests: transcript.requests,
+                marker: transcriptMarker
+            )
+        )
+    }
+
+    private static func appendHeader(
+        to builder: inout Builder,
+        title: String,
+        metadata: String
+    ) {
+        let titleRange = builder.append("\(title)\n")
+        builder.addParagraphStyle(
+            range: titleRange,
+            namedStyle: "TITLE",
+            spaceBelow: 8
+        )
+        let metadataRange = builder.append("\(metadata)\n\n")
+        builder.addTextStyle(
+            range: metadataRange,
+            properties: [
+                "foregroundColor": color(red: 0.38, green: 0.41, blue: 0.46),
+                "fontSize": points(10),
+            ],
+            fields: "foregroundColor,fontSize"
+        )
+    }
+
+    private static func appendFooter(
+        to builder: inout Builder,
+        marker: String
+    ) {
         let footerRange = builder.append(
-            "Generated by Quill • audio processed locally\n\(input.marker)\n"
+            "Generated by Quill • audio processed locally\n\(marker)\n"
         )
         builder.addTextStyle(
             range: footerRange,
@@ -126,11 +203,6 @@ struct GoogleDocumentTemplate {
                 "fontSize": points(8),
             ],
             fields: "italic,foregroundColor,fontSize"
-        )
-
-        return GoogleDocumentTemplate(
-            text: builder.text,
-            styleRequests: builder.requests
         )
     }
 
@@ -286,7 +358,7 @@ struct GoogleDocumentTemplate {
             ])
         }
 
-        private func apiRange(_ range: Range<Int>) -> [String: Int] {
+        private func apiRange(_ range: Range<Int>) -> [String: Any] {
             [
                 "startIndex": range.lowerBound,
                 "endIndex": range.upperBound,
